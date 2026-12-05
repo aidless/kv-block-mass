@@ -106,6 +106,12 @@ def _block_mass_kernel(
     # ------------------------------------------------ pass 2: bucketed add
     denom = tl.where(l_i == 0.0, 1.0, l_i)                    # dead rows -> /1
     m_final = tl.where(m_i == float("-inf"), 0.0, m_i)
+    # Bucket count for the *real* N, not for the padded key tile: the last
+    # BLOCK_N tile reaches past N, so `offs_n // kv_block_size` can address
+    # buckets past the mass buffer. The atomic must be masked, or a zero is
+    # written outside the buffer whenever kv_block_size < BLOCK_N and
+    # N % BLOCK_N != 0 (e.g. N=600, block_size=16 -> bucket 39 >= 38 buckets).
+    n_buckets = (N + kv_block_size - 1) // kv_block_size
     for n_start in range(0, n_end, BLOCK_N):
         offs_n = n_start + tl.arange(0, BLOCK_N)
         col_valid = offs_n < N
@@ -141,8 +147,11 @@ def _block_mass_kernel(
         bucket = offs_n // kv_block_size
         # rank-1 atomic: all query rows share the same key buckets, so fold the
         # BLOCK_M axis first (identical math, 1/64 the atomic traffic; and
-        # Triton 3.5.1/HIP refuses to auto-broadcast rank-1 pointer tensors)
-        tl.atomic_add(MASS + bucket, tl.sum(p, axis=0))
+        # Triton 3.5.1/HIP refuses to auto-broadcast rank-1 pointer tensors).
+        # The mask is load-bearing: those lanes hold p == 0 (masked out), but an
+        # unmasked atomic still writes that 0.0 to bucket >= n_buckets.
+        tl.atomic_add(MASS + bucket, tl.sum(p, axis=0),
+                      mask=col_valid & (bucket < n_buckets))
 
 
 def block_mass_triton(
