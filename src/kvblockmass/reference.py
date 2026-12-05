@@ -31,6 +31,33 @@ def _expand_kv_heads(q: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
     return k.repeat_interleave(H_q // H_kv, dim=1)
 
 
+def _chunk_keep(
+    start: int,
+    stop: int,
+    n_lim: int,
+    causal: bool,
+    attn_mask: torch.Tensor | None,
+    device: torch.device,
+) -> torch.Tensor:
+    """Keep-matrix for one query chunk, ``[stop - start, n_lim]`` bool.
+
+    ``rows_keep[i, c]`` says whether query row ``start + i`` may attend to key
+    column ``c``. Built per chunk so the implementation never materialises an
+    ``[N, N]`` mask; the only permanent O(N) cost is ``col_block``.
+    """
+    rows = torch.arange(start, stop, device=device)
+    if causal:
+        cols = torch.arange(n_lim, device=device)
+        rows_keep = cols[None, :] <= rows[:, None]        # lower-triangular
+    else:
+        rows_keep = torch.ones(stop - start, n_lim, dtype=torch.bool, device=device)
+    if attn_mask is None:
+        return rows_keep
+    if attn_mask.dim() == 2:
+        return rows_keep & attn_mask[start:stop, :n_lim]
+    return rows_keep & attn_mask[:n_lim][None, :]
+
+
 @torch.no_grad()
 def block_mass_reference(
     q: torch.Tensor,                        # [B, H_q, N, D]
@@ -78,13 +105,12 @@ def block_mass_reference(
 
     k_full = _expand_kv_heads(q, k)  # [B, H_q, N, D]
 
-    # Build the [N, N] keep-matrix once (bool). This is the only O(N^2)
-    # allocation, and it is 1 byte per entry (N=8192 -> 64 MB), no H/B factor.
-    keep = torch.ones(N, N, dtype=torch.bool, device=q.device)
-    if causal:
-        keep = torch.tril(keep)
-    if attn_mask is not None:
-        keep = keep & attn_mask.to(q.device).bool()
+    # The keep-matrix is built per query chunk ([C, n_lim] bytes), never as an
+    # [N, N] tensor: an N x N bool mask is 2 bytes of peak per token (the mask
+    # plus its tril copy) and would make the "O(N) memory" claim false — at
+    # N=32768 it is 1 GiB before any score is computed. An [N, N] `attn_mask`
+    # supplied by the caller is still sliced, not copied.
+    am = attn_mask.to(q.device).bool() if attn_mask is not None else None
 
     num_blocks = (N + block_size - 1) // block_size
     mass = torch.zeros(num_blocks, dtype=acc_dtype, device=q.device)
@@ -98,7 +124,7 @@ def block_mass_reference(
         # Causal early exit: column c >= stop is masked for every row in this
         # chunk, so it contributes exactly 0 (exact, not an approximation).
         n_lim = stop if (causal and causal_skip) else N
-        rows_keep = keep[start:stop, :n_lim]                  # [C, n_lim]
+        rows_keep = _chunk_keep(start, stop, n_lim, causal, am, q.device)  # [C, n_lim]
         # rows that have at least one allowed key — others would softmax to NaN
         row_has_any = rows_keep.any(dim=-1)                   # [C]
 

@@ -213,3 +213,36 @@ def test_causal_skip_actually_skips():
     assert with_skip == [256, 512, 768, 1024], with_skip   # key extent per chunk
     assert without_skip == [1024] * 4, without_skip
     assert sum(with_skip) < 0.7 * sum(without_skip)
+
+
+def test_keep_mask_never_materialises_an_N_by_N_tensor(monkeypatch):
+    """The keep-matrix must be built per query chunk ([C, n_lim] bytes), never
+    as one [N, N] tensor: an N x N bool mask costs 2 bytes/token of peak (the
+    mask plus its tril copy) and makes the module's `O(B*H*chunk*N)` memory
+    claim false — 1 GiB at N=32768 before a single score is computed."""
+    from kvblockmass.reference import block_mass_reference
+
+    N, chunk = 512, 128
+    q, k = _qk(B=1, H_q=1, H_kv=1, N=N, D=8, seed=31)
+    seen_shapes = []
+    real_ones = torch.ones
+
+    def spy_ones(*args, **kwargs):
+        t = real_ones(*args, **kwargs)
+        seen_shapes.append(tuple(t.shape))
+        return t
+
+    def no_full_tril(*args, **kwargs):
+        raise AssertionError(
+            "torch.tril over an [N, N] mask: build the mask per query chunk"
+        )
+
+    monkeypatch.setattr(torch, "ones", spy_ones)
+    monkeypatch.setattr(torch, "tril", no_full_tril)
+    block_mass_reference(q, k, causal=True, block_size=64, query_chunk=chunk)
+    block_mass_reference(q, k, causal=False, block_size=64, query_chunk=chunk)
+
+    assert seen_shapes, "the non-causal path must allocate per-chunk keep tiles"
+    for shape in seen_shapes:
+        assert not (len(shape) == 2 and min(shape) >= N), shape
+    assert max(s[0] for s in seen_shapes) <= chunk, seen_shapes
