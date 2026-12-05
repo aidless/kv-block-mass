@@ -114,6 +114,19 @@ def error_certificate(
     if not (0.0 < delta < 1.0):
         raise ValueError("delta must be in (0, 1)")
     kept = design_keep.to(torch.bool)
+    p_chk = design_pi.to(torch.float64)
+    if not bool(torch.isfinite(scores.to(torch.float64)).all()):
+        raise ValueError("scores must be finite")
+    if not bool(torch.isfinite(values.to(torch.float64)).all()):
+        raise ValueError("values must be finite")
+    if bool((p_chk[kept] <= 0).any()):
+        # a[kept]/pi divides by pi: a zero pi turns the radius into nan instead
+        # of raising, so the certificate would silently stop certifying anything
+        raise ValueError("inclusion probabilities must be > 0 on the retained set")
+    if bool(((p_chk[certainty.to(torch.bool)] - 1.0).abs() > 1e-9).any()):
+        # certainty items contribute no (1-pi)/pi variance term below; a
+        # certainty item with pi < 1 would silently tighten the radius
+        raise ValueError("certainty items must have pi == 1")
     y_hat, n_hat, a = hajek_output(scores, values, kept, design_pi)
 
     p = design_pi.to(torch.float64)

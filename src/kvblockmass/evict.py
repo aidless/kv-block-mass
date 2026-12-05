@@ -129,6 +129,10 @@ def design_from_scores(
     s = scores.to(torch.float64)
     if torch.any(s < 0):
         raise ValueError("scores must be non-negative")
+    if not bool(torch.isfinite(s).all()):
+        # inf/inf makes tail probability nan and the nan then flows into
+        # hajek_log_offsets -> logits -> output, silently. Fail loudly instead.
+        raise ValueError("scores must be finite (got inf/nan)")
     n = s.numel()
 
     certainty = torch.zeros(n, dtype=torch.bool)

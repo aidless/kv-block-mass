@@ -280,3 +280,23 @@ def test_certainty_tokens_carry_no_variance_term():
     assert cert.variance == 0.0 and cert.range_term == 0.0
     assert cert.radius == 0.0
     assert math.isclose(relative_error(cert.y_hat, full_cache_output(scores, values)), 0.0, abs_tol=1e-12)
+
+
+def test_certificate_rejects_a_design_it_cannot_certify():
+    """Three inputs used to produce a silent nan/inflated-tight radius:
+    pi == 0 on a retained token (division by pi), a certainty item with pi < 1
+    (its (1-pi)/pi variance term is skipped), and non-finite values."""
+    from kvblockmass.certificate import error_certificate
+
+    scores = torch.tensor([1.0, 2.0])
+    values = torch.tensor([[1.0], [1.0]])
+    both = torch.tensor([True, True])
+    with pytest.raises(ValueError, match="> 0 on the retained set"):
+        error_certificate(scores, values, both, torch.tensor([1.0, 0.0]), torch.tensor([True, False]))
+    with pytest.raises(ValueError, match="certainty items"):
+        error_certificate(scores, values, both, torch.tensor([0.5, 0.5]), both)
+    with pytest.raises(ValueError, match="values must be finite"):
+        error_certificate(
+            scores, torch.tensor([[float("nan")], [1.0]]), both,
+            torch.tensor([1.0, 1.0]), both,
+        )
