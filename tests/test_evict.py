@@ -111,3 +111,13 @@ def test_invalid_inputs_raise():
         design_from_scores(torch.tensor([1.0]), 1, eps=0.0)
     with pytest.raises(ValueError):
         design_from_scores(torch.tensor([-1.0, 2.0]), 1)
+
+
+def test_design_rejects_non_finite_scores():
+    """inf/nan scores make the tail probability nan (inf/inf) and the nan then
+    flows into hajek_log_offsets -> logits -> output with no error raised."""
+    from kvblockmass.evict import design_from_scores
+
+    for bad in (float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="finite"):
+            design_from_scores(torch.tensor([bad, 1.0, 2.0]), 2, n_sinks=0, recency=0)

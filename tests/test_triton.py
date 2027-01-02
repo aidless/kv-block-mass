@@ -115,14 +115,32 @@ def test_triton_sum_rule_gpu():
 @cuda
 def test_triton_causal_skip_is_exact():
     """The kernel's causal key truncation must match the un-truncated kernel
-    exactly (same bound as the reference: last row of the query block)."""
+    to within the kernel's own run-to-run noise (same bound as the reference:
+    last row of the query block).
+
+    "Exactly" cannot mean bitwise here: pass 2 folds buckets with fp32
+    ``tl.atomic_add``, whose arrival order is nondeterministic. Measured on
+    this box, two runs of the *same* code path differ by 3.8e-7..1.2e-6 max
+    rel, which is already above the old 1e-6 threshold — the old assertion was
+    flaky by construction. The invariant worth keeping is "early exit adds no
+    error beyond that noise floor", so we measure the floor in-test and hold
+    both it and the skip-vs-full difference under the same TOL.
+    """
     from kvblockmass.triton_kernel import block_mass_triton
+
+    TOL = 1e-5
 
     q, k = _qk(B=1, H_q=4, H_kv=2, N=1024, D=32, seed=83)
     skip = block_mass_triton(q, k, causal=True, block_size=64)
     full = block_mass_triton(q, k, causal=True, block_size=64, causal_skip=False)
     rel = ((skip - full).abs() / full.abs().clamp_min(1e-6)).max().item()
-    assert rel < 1e-6, f"early exit changed values: max rel {rel}"
+    assert rel < TOL, f"early exit changed values: max rel {rel}"
+
+    # noise floor: same code path, repeated runs
+    again = block_mass_triton(q, k, causal=True, block_size=64)
+    noise = ((skip - again).abs() / skip.abs().clamp_min(1e-6)).max().item()
+    assert noise < TOL, f"run-to-run atomic_add noise too high: {noise}"
+
     # and it must still match the reference (which skips too)
     from kvblockmass.reference import block_mass_reference
 

@@ -10,8 +10,15 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   cpu-tests:
+    timeout-minutes: 30
     name: cpu tests, no GPU bench (py${{ matrix.python }})
     runs-on: ubuntu-latest
     strategy:
@@ -19,9 +26,11 @@ jobs:
       matrix:
         python: ["3.10", "3.12"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: ${{ matrix.python }}
           cache: pip
@@ -55,3 +64,8 @@ jobs:
 
       - name: end-to-end example
         run: python examples/policy_card.py
+
+      - name: Check offline acceptance cases and negative control
+        run: |
+          python eval/run_cases.py
+          python eval/run_cases.py --selftest

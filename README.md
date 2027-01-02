@@ -257,6 +257,20 @@ Two gates. The kernel gate compares injected bugs to the dense oracle (`python t
 
 The policy gate reruns the real suites under mutant plugins (`python tests/mutation_gate_evict.py`): `NO_HAJEK_OFFSET`, `MISSING_VARIANCE`, `NO_TOP_SLICE`, `NO_BLOCK_TABLE`, `ALWAYS_ENFORCED`, `IGNORE_MASS`. Each must fail. A clean control must pass. `MISSING_VARIANCE` survived an earlier suite that only covered a quarter budget, which is why coverage is parametrized.
 
+## Limits
+
+- **Speed is not a win everywhere**: on RDNA3/HIP (gfx1100) the Triton kernel is
+  *slower* than the PyTorch streaming reference at every benched N (see the ROCm table) —
+  the `input_precision="ieee"` 64×64 dot compiles poorly there. Tuning is open work.
+- **Benched shapes are narrow**: B=1, H_q=8, H_kv=2, D=64, block=64, N ≤ 8192, two GPUs
+  (T4, gfx1100). Larger batches/heads and fp16 accumulation paths are unmeasured.
+- **The dense oracle is tests-only** (`tests/naive.py`): it materialises `[B,H,N,N]` and
+  exists to be wrong on purpose — it is a correctness reference, not a usable path.
+- **Mutation gates cover enumerated bugs, not all bugs**: 4 kernel injections +
+  6 statistical mutants are what the oracle is proven to catch (`EARLY_EXIT_TOO_TIGHT`,
+  `NO_HAJEK_OFFSET`, `MISSING_VARIANCE`, …); a novel failure mode can still pass.
+- **Certificate limits**: the CPU table above reports full observed coverage but loose bounds. On the near-Gaussian scores the design has higher median relative error than top-k. See the checked coverage and regime rows for the measurements.
+
 ## Usage
 
 ```python
@@ -275,3 +289,5 @@ mass = block_mass_reference(q, k, causal=True, block_size=64)  # CPU, [num_block
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+[Earlier technical notes and dated results](https://github.com/aidless/kv-block-mass/blob/6ac5a20ab54deda1afa1210df22425b11f79399c/README.md)
